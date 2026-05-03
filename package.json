@@ -1,0 +1,13 @@
+{
+  "name": "agv-ticket-server-clean",
+  "version": "1.0.0",
+  "description": "Clean AGV ticket server",
+  "main": "ticket-server.js",
+  "scripts": {
+    "start": "node ticket-server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.18.2"
+  }
+}
