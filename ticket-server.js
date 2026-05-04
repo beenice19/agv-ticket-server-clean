@@ -8,7 +8,7 @@ const PORT = process.env.PORT || 8790;
 const DATA_FILE = path.join(__dirname, "agv-tickets.json");
 
 // 🔐 ADMIN PIN (change this later if you want)
-const ADMIN_PIN = "AGV-ADMIN-2026";
+const ADMIN_PIN = "ElizabethT96#";
 
 app.use(cors());
 app.use(express.json());
