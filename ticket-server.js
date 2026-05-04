@@ -7,6 +7,9 @@ const app = express();
 const PORT = process.env.PORT || 8790;
 const DATA_FILE = path.join(__dirname, "agv-tickets.json");
 
+// 🔐 ADMIN PIN (change this later if you want)
+const ADMIN_PIN = "AGV-ADMIN-2026";
+
 app.use(cors());
 app.use(express.json());
 
@@ -31,24 +34,39 @@ function makeCode() {
   return "AGV-" + Math.random().toString(36).slice(2, 8).toUpperCase();
 }
 
+// 🔐 Admin middleware
+function requireAdmin(req, res, next) {
+  const pin = (req.headers["x-agv-admin-pin"] || "").trim();
+
+  if (!pin || pin !== ADMIN_PIN) {
+    return res.status(401).json({
+      ok: false,
+      message: "Admin PIN required.",
+    });
+  }
+
+  next();
+}
+
 // ===== Routes =====
 app.get("/", (req, res) => {
   res.json({
     ok: true,
-    service: "AGV Clean Ticket Server",
-    status: "online"
+    service: "AGV Ticket Server",
+    status: "online",
   });
 });
 
 app.get("/api/tickets/health", (req, res) => {
   res.json({
     ok: true,
-    service: "AGV Clean Ticket Server",
-    status: "healthy"
+    service: "AGV Ticket Server",
+    status: "healthy",
   });
 });
 
-app.post("/api/tickets/create", (req, res) => {
+// 🔐 Create ticket (ADMIN ONLY)
+app.post("/api/tickets/create", requireAdmin, (req, res) => {
   const data = readTickets();
 
   const ticket = {
@@ -59,7 +77,7 @@ app.post("/api/tickets/create", (req, res) => {
     roomId: req.body.roomId || "main-hall",
     used: false,
     createdAt: new Date().toISOString(),
-    usedAt: null
+    usedAt: null,
   };
 
   data.tickets.push(ticket);
@@ -68,13 +86,14 @@ app.post("/api/tickets/create", (req, res) => {
   res.json({ ok: true, ticket });
 });
 
+// ✅ Verify ticket (PUBLIC)
 app.post("/api/tickets/verify", (req, res) => {
   const code = String(req.body.code || "").trim().toUpperCase();
 
   if (!code) {
     return res.status(400).json({
       ok: false,
-      message: "Ticket code required."
+      message: "Ticket code required.",
     });
   }
 
@@ -86,7 +105,7 @@ app.post("/api/tickets/verify", (req, res) => {
   if (!ticket) {
     return res.status(404).json({
       ok: false,
-      message: "Invalid ticket code."
+      message: "Invalid ticket code.",
     });
   }
 
@@ -97,16 +116,17 @@ app.post("/api/tickets/verify", (req, res) => {
   res.json({
     ok: true,
     message: "Ticket verified.",
-    ticket
+    ticket,
   });
 });
 
-app.get("/api/tickets/list", (req, res) => {
+// 🔐 List tickets (ADMIN ONLY)
+app.get("/api/tickets/list", requireAdmin, (req, res) => {
   res.json(readTickets());
 });
 
 // ===== Start Server =====
 app.listen(PORT, () => {
-  console.log("AGV CLEAN TICKET SERVER RUNNING ON", PORT);
+  console.log("AGV TICKET SERVER RUNNING ON", PORT);
   console.log("TICKET FILE:", DATA_FILE);
 });
