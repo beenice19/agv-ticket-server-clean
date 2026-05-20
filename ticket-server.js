@@ -2,58 +2,102 @@ const express = require("express");
 const cors = require("cors");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 
 const app = express();
-const PORT = process.env.PORT || 8790;
+
+const PORT = Number(process.env.PORT || process.env.TICKET_SERVER_PORT || 8790);
+
 const DATA_FILE = path.join(__dirname, "agv-tickets.json");
 
-// 🔐 ADMIN PIN (change this later if you want)
-const ADMIN_PIN = "ElizabethT96#";
+const DEFAULT_ADMIN_PIN = "AGVElizabethT96Render4827";
 
-app.use(cors());
-app.use(express.json());
+const ADMIN_PIN = String(
+  process.env.AGV_TICKET_ADMIN_PIN ||
+    process.env.TICKET_ADMIN_PIN ||
+    process.env.ADMIN_PIN ||
+    DEFAULT_ADMIN_PIN
+).trim();
 
-// ===== Helpers =====
+app.use(
+  cors({
+    origin: true,
+    credentials: false,
+    methods: ["GET", "POST", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "x-agv-admin-pin"],
+  })
+);
+
+app.use(express.json({ limit: "1mb" }));
+
 function readTickets() {
-  if (!fs.existsSync(DATA_FILE)) {
-    fs.writeFileSync(DATA_FILE, JSON.stringify({ tickets: [] }, null, 2));
-  }
-
   try {
-    return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    if (!fs.existsSync(DATA_FILE)) {
+      fs.writeFileSync(DATA_FILE, JSON.stringify({ tickets: [] }, null, 2), "utf8");
+    }
+
+    const raw = fs.readFileSync(DATA_FILE, "utf8");
+    const parsed = JSON.parse(raw || "{}");
+
+    if (!Array.isArray(parsed.tickets)) {
+      return [];
+    }
+
+    return parsed.tickets;
   } catch {
-    return { tickets: [] };
+    return [];
   }
 }
 
-function writeTickets(data) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+function writeTickets(tickets) {
+  fs.writeFileSync(DATA_FILE, JSON.stringify({ tickets }, null, 2), "utf8");
 }
 
-function makeCode() {
-  return "AGV-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+function getProvidedAdminPin(req) {
+  return String(
+    req.headers["x-agv-admin-pin"] ||
+      req.query.adminPin ||
+      req.body?.adminPin ||
+      ""
+  ).trim();
 }
 
-// 🔐 Admin middleware
-function requireAdmin(req, res, next) {
-  const pin = (req.headers["x-agv-admin-pin"] || "").trim();
+function requireTicketAdmin(req, res, next) {
+  const providedPin = getProvidedAdminPin(req);
 
-  if (!pin || pin !== ADMIN_PIN) {
+  if (!providedPin || providedPin !== ADMIN_PIN) {
     return res.status(401).json({
       ok: false,
-      message: "Admin PIN required.",
+      error: "Ticket admin access denied.",
+      message: "Invalid ticket admin PIN.",
+      adminPinConfigured: Boolean(ADMIN_PIN),
     });
   }
 
-  next();
+  return next();
 }
 
-// ===== Routes =====
+function makeTicketCode() {
+  return `AGV-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+}
+
+function normalizeRoomId(value) {
+  const clean = String(value || "main-hall")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+  return clean || "main-hall";
+}
+
 app.get("/", (req, res) => {
   res.json({
     ok: true,
     service: "AGV Ticket Server",
     status: "online",
+    adminPinConfigured: Boolean(ADMIN_PIN),
+    adminPinLength: ADMIN_PIN.length,
   });
 });
 
@@ -61,72 +105,132 @@ app.get("/api/tickets/health", (req, res) => {
   res.json({
     ok: true,
     service: "AGV Ticket Server",
-    status: "healthy",
+    status: "online",
+    adminPinConfigured: Boolean(ADMIN_PIN),
+    adminPinLength: ADMIN_PIN.length,
+    ticketCount: readTickets().length,
   });
 });
 
-// 🔐 Create ticket (ADMIN ONLY)
-app.post("/api/tickets/create", requireAdmin, (req, res) => {
-  const data = readTickets();
+app.get("/api/tickets/debug-admin-pin", (req, res) => {
+  const providedPin = getProvidedAdminPin(req);
 
-  const ticket = {
-    code: makeCode(),
-    buyerName: req.body.buyerName || "Guest",
-    buyerEmail: req.body.buyerEmail || "",
-    eventName: req.body.eventName || "AGV Live Event",
-    roomId: req.body.roomId || "main-hall",
-    used: false,
-    createdAt: new Date().toISOString(),
-    usedAt: null,
-  };
-
-  data.tickets.push(ticket);
-  writeTickets(data);
-
-  res.json({ ok: true, ticket });
+  res.json({
+    ok: true,
+    debug: true,
+    adminPinConfigured: Boolean(ADMIN_PIN),
+    expectedLength: ADMIN_PIN.length,
+    providedLength: providedPin.length,
+    matches: providedPin === ADMIN_PIN,
+    expectedFirstTwo: ADMIN_PIN ? ADMIN_PIN.slice(0, 2) : "",
+    expectedLastTwo: ADMIN_PIN ? ADMIN_PIN.slice(-2) : "",
+    providedFirstTwo: providedPin ? providedPin.slice(0, 2) : "",
+    providedLastTwo: providedPin ? providedPin.slice(-2) : "",
+    note: "This route does not reveal the full admin PIN.",
+  });
 });
 
-// ✅ Verify ticket (PUBLIC)
+app.get("/api/tickets/list", requireTicketAdmin, (req, res) => {
+  res.json({
+    ok: true,
+    tickets: readTickets(),
+  });
+});
+
+app.post("/api/tickets/create", requireTicketAdmin, (req, res) => {
+  const tickets = readTickets();
+
+  const buyerName = String(req.body?.buyerName || req.body?.name || "Guest").trim();
+  const buyerEmail = String(req.body?.buyerEmail || req.body?.email || "").trim().toLowerCase();
+  const eventName = String(req.body?.eventName || req.body?.event || "AGV Live Event").trim();
+  const roomId = normalizeRoomId(req.body?.roomId || req.body?.room || "main-hall");
+
+  if (!buyerName || !buyerEmail) {
+    return res.status(400).json({
+      ok: false,
+      error: "Buyer name and buyer email are required.",
+    });
+  }
+
+  const ticket = {
+    code: makeTicketCode(),
+    buyerName,
+    buyerEmail,
+    eventName,
+    roomId,
+    used: false,
+    checkedIn: false,
+    createdAt: new Date().toISOString(),
+  };
+
+  tickets.unshift(ticket);
+  writeTickets(tickets);
+
+  res.status(201).json({
+    ok: true,
+    ticket,
+    tickets,
+  });
+});
+
 app.post("/api/tickets/verify", (req, res) => {
-  const code = String(req.body.code || "").trim().toUpperCase();
+  const code = String(req.body?.code || req.body?.ticketCode || "").trim().toUpperCase();
 
   if (!code) {
     return res.status(400).json({
       ok: false,
-      message: "Ticket code required.",
+      error: "Ticket code is required.",
+      message: "Enter your ticket code.",
     });
   }
 
-  const data = readTickets();
-  const ticket = data.tickets.find(
-    (t) => String(t.code).toUpperCase() === code
-  );
+  const tickets = readTickets();
+  const ticket = tickets.find((item) => String(item.code || "").trim().toUpperCase() === code);
 
   if (!ticket) {
     return res.status(404).json({
       ok: false,
-      message: "Invalid ticket code.",
+      error: "Ticket not found.",
+      message: "Ticket failed.",
     });
   }
 
   ticket.used = true;
-  ticket.usedAt = new Date().toISOString();
-  writeTickets(data);
+  ticket.checkedIn = true;
+  ticket.lastVerifiedAt = new Date().toISOString();
+
+  writeTickets(tickets);
 
   res.json({
     ok: true,
-    message: "Ticket verified.",
+    verified: true,
     ticket,
+    roomId: ticket.roomId || "main-hall",
+    message: "Ticket approved.",
   });
 });
 
-// 🔐 List tickets (ADMIN ONLY)
-app.get("/api/tickets/list", requireAdmin, (req, res) => {
-  res.json(readTickets());
+app.post("/api/tickets/reset", requireTicketAdmin, (req, res) => {
+  writeTickets([]);
+
+  res.json({
+    ok: true,
+    message: "All tickets cleared.",
+    tickets: [],
+  });
 });
 
-// ===== Start Server =====
+app.use((req, res) => {
+  res.status(404).json({
+    ok: false,
+    error: "Route not found.",
+    path: req.path,
+  });
+});
+
 app.listen(PORT, () => {
   console.log("AGV TICKET SERVER RUNNING ON", PORT);
-  console.log("TICKET FILE:", DATA_FILE);
+  console.log("DATA FILE:", DATA_FILE);
+  console.log("ADMIN PIN CONFIGURED:", Boolean(ADMIN_PIN));
+  console.log("ADMIN PIN LENGTH:", ADMIN_PIN.length);
 });
